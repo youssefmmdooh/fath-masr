@@ -14,6 +14,7 @@ import {
   X,
   Compass,
   BookOpen,
+  Monitor,
 } from "lucide-react";
 import { useState } from "react";
 
@@ -26,7 +27,8 @@ export function Navbar() {
 
   const navLinks = [
     { href: "/play", label: "خريطة الفتح", icon: MapPin },
-    { href: "/infographic", label: "إنفوجرافيك الدرس 📊", icon: BookOpen },
+    { href: "/courseware", label: "البرمجية 💻", icon: Monitor },
+    { href: "/infographic", label: "إنفوجرافيك 📊", icon: BookOpen },
     { href: "/leaderboard", label: "لوحة المتصدرين", icon: Trophy },
     ...(isTeacher ? [{ href: "/teacher", label: "لوحة المعلم", icon: GraduationCap }] : []),
   ];

@@ -55,6 +55,14 @@ export default function HomePage() {
             </Link>
 
             <Link
+              href="/courseware"
+              className="px-6 py-4 bg-indigo-100 hover:bg-indigo-200 text-indigo-950 rounded-2xl font-black text-base shadow-md border-2 border-indigo-400 transition-all flex items-center gap-2"
+            >
+              <span className="text-xl">💻</span>
+              <span>البرمجية التفاعلية</span>
+            </Link>
+
+            <Link
               href="/infographic"
               className="px-6 py-4 bg-amber-100 hover:bg-amber-200 text-amber-950 rounded-2xl font-black text-base shadow-md border-2 border-amber-500 transition-all flex items-center gap-2"
             >
