@@ -55,6 +55,14 @@ export default function HomePage() {
             </Link>
 
             <Link
+              href="/infographic"
+              className="px-6 py-4 bg-amber-100 hover:bg-amber-200 text-amber-950 rounded-2xl font-black text-base shadow-md border-2 border-amber-500 transition-all flex items-center gap-2"
+            >
+              <BookOpen className="w-5 h-5 text-amber-700" />
+              <span>إنفوجرافيك الدرس 📊</span>
+            </Link>
+
+            <Link
               href="/leaderboard"
               className="px-6 py-4 bg-white hover:bg-stone-50 text-amber-950 rounded-2xl font-black text-base shadow-md border-2 border-amber-400 transition-all flex items-center gap-2"
             >
