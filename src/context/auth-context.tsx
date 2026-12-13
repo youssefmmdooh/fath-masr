@@ -41,6 +41,14 @@ function clearSessionCookie() {
 }
 
 function isNetworkOrUnavailableError(err: unknown): boolean {
+  if (err && typeof err === "object") {
+    const e = err as { message?: unknown; name?: unknown; status?: unknown };
+    if (e.status === 0) return true;
+    const name = String(e.name || "").toLowerCase();
+    if (name.includes("fetch") || name.includes("network") || name.includes("retryable")) {
+      return true;
+    }
+  }
   const msg =
     typeof err === "string"
       ? err
@@ -49,6 +57,7 @@ function isNetworkOrUnavailableError(err: unknown): boolean {
       : "";
   const lower = msg.toLowerCase();
   return (
+    lower === "" ||
     lower.includes("failed to fetch") ||
     lower.includes("fetch failed") ||
     lower.includes("network") ||
