@@ -15,6 +15,7 @@ interface AuthContextType {
     role: Role;
     password: string;
   }) => Promise<{ error: string | null }>;
+  signInDemo: (role: Role) => Promise<void>;
   signOut: () => Promise<void>;
   refreshProfile: () => Promise<void>;
   updateProfileName: (newName: string) => Promise<{ error: string | null }>;
@@ -23,8 +24,40 @@ interface AuthContextType {
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
-const CURRENT_USER_KEY = "egypt_conquest_current_user";
-const USERS_STORE_KEY = "egypt_conquest_all_users";
+export const CURRENT_USER_KEY = "egypt_conquest_current_user";
+export const USERS_STORE_KEY = "egypt_conquest_all_users";
+const SESSION_COOKIE_NAME = "egypt_conquest_session";
+
+function setSessionCookie(role: Role) {
+  if (typeof document !== "undefined") {
+    document.cookie = `${SESSION_COOKIE_NAME}=${role}; path=/; max-age=2592000; SameSite=Lax`;
+  }
+}
+
+function clearSessionCookie() {
+  if (typeof document !== "undefined") {
+    document.cookie = `${SESSION_COOKIE_NAME}=; path=/; max-age=0; SameSite=Lax`;
+  }
+}
+
+function isNetworkOrUnavailableError(err: unknown): boolean {
+  const msg =
+    typeof err === "string"
+      ? err
+      : err && typeof err === "object" && "message" in err
+      ? String((err as { message?: unknown }).message || "")
+      : "";
+  const lower = msg.toLowerCase();
+  return (
+    lower.includes("failed to fetch") ||
+    lower.includes("fetch failed") ||
+    lower.includes("network") ||
+    lower.includes("enotfound") ||
+    lower.includes("timeout") ||
+    lower.includes("load failed") ||
+    lower.includes("retryable")
+  );
+}
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<{ id: string; email?: string } | null>(null);
@@ -36,119 +69,188 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     Boolean(process.env.NEXT_PUBLIC_SUPABASE_URL) &&
     !process.env.NEXT_PUBLIC_SUPABASE_URL?.includes("placeholder-project");
 
-  const loadProfile = useCallback(async (userId: string) => {
-    if (!isSupabaseConfigured) {
+  const hydrateLocalUser = useCallback(() => {
+    try {
       const stored = localStorage.getItem(CURRENT_USER_KEY);
       if (stored) {
-        try {
-          const parsed = JSON.parse(stored);
-          setProfile(parsed);
-          setUser({ id: parsed.id, email: `${parsed.username}@school.edu` });
-        } catch {
-          // ignore
-        }
+        const parsed = JSON.parse(stored) as Profile;
+        setProfile(parsed);
+        setUser({ id: parsed.id, email: `${parsed.username}@school.edu` });
+        setSessionCookie(parsed.role);
+        return true;
       }
-      setIsLoading(false);
-      return;
+    } catch {
+      // ignore
     }
+    return false;
+  }, []);
 
-    try {
-      const { data, error } = await supabase
-        .from("profiles")
-        .select("*")
-        .eq("id", userId)
-        .single();
-
-      if (data && !error) {
-        setProfile(data as Profile);
-      }
-    } catch (err) {
-      console.error("Failed to load profile", err);
-    } finally {
-      setIsLoading(false);
-    }
-  }, [isSupabaseConfigured, supabase]);
-
-  useEffect(() => {
-    async function initAuth() {
-      if (!isSupabaseConfigured) {
-        const stored = localStorage.getItem(CURRENT_USER_KEY);
-        if (stored) {
-          try {
-            const parsed = JSON.parse(stored);
-            setUser({ id: parsed.id, email: `${parsed.username}@school.edu` });
-            setProfile(parsed);
-          } catch {
-            // ignore
-          }
-        }
+  const loadProfile = useCallback(
+    async (userId: string) => {
+      if (!isSupabaseConfigured || userId.startsWith("demo-")) {
+        hydrateLocalUser();
         setIsLoading(false);
         return;
       }
 
-      const {
-        data: { session },
-      } = await supabase.auth.getSession();
+      try {
+        const { data, error } = await supabase
+          .from("profiles")
+          .select("*")
+          .eq("id", userId)
+          .single();
 
-      if (session?.user) {
-        setUser({ id: session.user.id, email: session.user.email });
-        await loadProfile(session.user.id);
-      } else {
+        if (data && !error) {
+          const prof = data as Profile;
+          setProfile(prof);
+          setSessionCookie(prof.role);
+        } else {
+          hydrateLocalUser();
+        }
+      } catch (err) {
+        console.error("Failed to load profile", err);
+        hydrateLocalUser();
+      } finally {
         setIsLoading(false);
       }
+    },
+    [isSupabaseConfigured, supabase, hydrateLocalUser]
+  );
 
-      const {
-        data: { subscription },
-      } = supabase.auth.onAuthStateChange(async (_event, newSession) => {
-        if (newSession?.user) {
-          setUser({ id: newSession.user.id, email: newSession.user.email });
-          await loadProfile(newSession.user.id);
+  useEffect(() => {
+    let subscription: { unsubscribe: () => void } | null = null;
+
+    async function initAuth() {
+      if (!isSupabaseConfigured) {
+        hydrateLocalUser();
+        setIsLoading(false);
+        return;
+      }
+
+      try {
+        const {
+          data: { session },
+        } = await supabase.auth.getSession();
+
+        if (session?.user) {
+          setUser({ id: session.user.id, email: session.user.email });
+          await loadProfile(session.user.id);
         } else {
-          setUser(null);
-          setProfile(null);
+          // Check if user is logged in via resilient local/demo session
+          hydrateLocalUser();
           setIsLoading(false);
         }
-      });
 
-      return () => {
-        subscription.unsubscribe();
-      };
+        const { data: listener } = supabase.auth.onAuthStateChange(async (_event, newSession) => {
+          if (newSession?.user) {
+            setUser({ id: newSession.user.id, email: newSession.user.email });
+            await loadProfile(newSession.user.id);
+          } else {
+            // Only clear if there is no active local demo session
+            const hasLocal = hydrateLocalUser();
+            if (!hasLocal) {
+              setUser(null);
+              setProfile(null);
+            }
+            setIsLoading(false);
+          }
+        });
+        subscription = listener.subscription;
+      } catch {
+        // Supabase unreachable — fall back seamlessly to local user
+        hydrateLocalUser();
+        setIsLoading(false);
+      }
     }
 
     initAuth();
-  }, [isSupabaseConfigured, loadProfile, supabase]);
+
+    return () => {
+      subscription?.unsubscribe();
+    };
+  }, [isSupabaseConfigured, loadProfile, supabase, hydrateLocalUser]);
+
+  const localSignIn = (identifier: string) => {
+    const usersRaw = localStorage.getItem(USERS_STORE_KEY);
+    const usersMap = usersRaw ? JSON.parse(usersRaw) : {};
+    const cleanId = identifier.trim().toLowerCase();
+
+    let targetUser: Profile | undefined = usersMap[cleanId];
+    if (!targetUser) {
+      const isTeacher =
+        cleanId.includes("teacher") || cleanId.includes("معلم") || identifier.includes("معلم");
+      targetUser = {
+        id: "demo-" + Math.random().toString(36).substring(2, 9),
+        display_name: isTeacher
+          ? identifier.includes("الأستاذ")
+            ? identifier
+            : "الأستاذ " + identifier
+          : identifier,
+        username: cleanId.replace(/\s+/g, "_"),
+        role: isTeacher ? "teacher" : "student",
+        total_score: 150,
+        current_level: 2,
+        badges: ["مستكشف التاريخ 🛡️"],
+        last_played_at: new Date().toISOString(),
+        created_at: new Date().toISOString(),
+      };
+      usersMap[cleanId] = targetUser;
+      localStorage.setItem(USERS_STORE_KEY, JSON.stringify(usersMap));
+    }
+
+    localStorage.setItem(CURRENT_USER_KEY, JSON.stringify(targetUser));
+    setSessionCookie(targetUser.role);
+    setUser({ id: targetUser.id, email: `${targetUser.username}@school.edu` });
+    setProfile(targetUser);
+  };
+
+  const signInDemo = async (role: Role) => {
+    setIsLoading(true);
+    const key = role === "teacher" ? "teacher_demo" : "student_demo";
+    const usersRaw = localStorage.getItem(USERS_STORE_KEY);
+    const usersMap = usersRaw ? JSON.parse(usersRaw) : {};
+
+    let demoProfile: Profile | undefined = usersMap[key];
+    if (!demoProfile) {
+      demoProfile =
+        role === "teacher"
+          ? {
+              id: "demo-teacher-1",
+              display_name: "المعلم أحمد",
+              username: "teacher_demo",
+              role: "teacher",
+              total_score: 0,
+              current_level: 5,
+              badges: [],
+              last_played_at: new Date().toISOString(),
+              created_at: new Date().toISOString(),
+            }
+          : {
+              id: "demo-student-1",
+              display_name: "طالب مميز",
+              username: "student_demo",
+              role: "student",
+              total_score: 150,
+              current_level: 2,
+              badges: ["مستكشف التاريخ 🛡️"],
+              last_played_at: new Date().toISOString(),
+              created_at: new Date().toISOString(),
+            };
+      usersMap[key] = demoProfile;
+      localStorage.setItem(USERS_STORE_KEY, JSON.stringify(usersMap));
+    }
+
+    localStorage.setItem(CURRENT_USER_KEY, JSON.stringify(demoProfile));
+    setSessionCookie(demoProfile.role);
+    setUser({ id: demoProfile.id, email: `${demoProfile.username}@school.edu` });
+    setProfile(demoProfile);
+    setIsLoading(false);
+  };
 
   const signIn = async (identifier: string, pass: string) => {
     setIsLoading(true);
     if (!isSupabaseConfigured) {
-      // Local Demo Auth
-      const usersRaw = localStorage.getItem(USERS_STORE_KEY);
-      const usersMap = usersRaw ? JSON.parse(usersRaw) : {};
-      const cleanId = identifier.trim().toLowerCase();
-
-      let targetUser = usersMap[cleanId];
-      if (!targetUser) {
-        // Auto-create local user on the fly so login never fails for demo!
-        const isTeacher =
-          cleanId.includes("teacher") || cleanId.includes("معلم") || identifier.includes("معلم");
-        targetUser = {
-          id: "demo-" + Math.random().toString(36).substring(2, 9),
-          display_name: isTeacher ? "الأستاذ " + identifier : identifier,
-          username: cleanId.replace(/\s+/g, "_"),
-          role: isTeacher ? "teacher" : "student",
-          total_score: 150,
-          current_level: 2,
-          badges: ["مستكشف التاريخ 🛡️"],
-          last_played_at: new Date().toISOString(),
-          created_at: new Date().toISOString(),
-        };
-        usersMap[cleanId] = targetUser;
-        localStorage.setItem(USERS_STORE_KEY, JSON.stringify(usersMap));
-      }
-
-      localStorage.setItem(CURRENT_USER_KEY, JSON.stringify(targetUser));
-      setUser({ id: targetUser.id, email: `${targetUser.username}@school.edu` });
-      setProfile(targetUser);
+      localSignIn(identifier);
       setIsLoading(false);
       return { error: null };
     }
@@ -157,21 +259,62 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       ? identifier
       : `${identifier.toLowerCase().trim()}@school.local`;
 
-    const { data, error } = await supabase.auth.signInWithPassword({
-      email,
-      password: pass,
-    });
+    try {
+      const { data, error } = await supabase.auth.signInWithPassword({
+        email,
+        password: pass,
+      });
 
-    if (error) {
+      if (error) {
+        if (isNetworkOrUnavailableError(error)) {
+          localSignIn(identifier);
+          setIsLoading(false);
+          return { error: null };
+        }
+        setIsLoading(false);
+        return { error: "اسم المستخدم أو كلمة المرور غير صحيحة، يرجى المحاولة ثانية" };
+      }
+
+      if (data.user) {
+        await loadProfile(data.user.id);
+      }
       setIsLoading(false);
-      return { error: "اسم المستخدم أو كلمة المرور غير صحيحة، يرجى المحاولة ثانية" };
+      return { error: null };
+    } catch (err) {
+      if (isNetworkOrUnavailableError(err)) {
+        localSignIn(identifier);
+        setIsLoading(false);
+        return { error: null };
+      }
+      setIsLoading(false);
+      return { error: "حدث خطأ غير متوقع أثناء تسجيل الدخول، حاول مرة أخرى" };
     }
+  };
 
-    if (data.user) {
-      await loadProfile(data.user.id);
-    }
-    setIsLoading(false);
-    return { error: null };
+  const localSignUp = (data: { displayName: string; username: string; role: Role }) => {
+    const cleanUsername = data.username.toLowerCase().trim();
+    const usersRaw = localStorage.getItem(USERS_STORE_KEY);
+    const usersMap = usersRaw ? JSON.parse(usersRaw) : {};
+
+    const newLocalProfile: Profile = {
+      id: "demo-" + Date.now(),
+      display_name: data.displayName,
+      username: cleanUsername,
+      role: data.role,
+      total_score: 0,
+      current_level: 1,
+      badges: [],
+      last_played_at: new Date().toISOString(),
+      created_at: new Date().toISOString(),
+    };
+
+    usersMap[cleanUsername] = newLocalProfile;
+    localStorage.setItem(USERS_STORE_KEY, JSON.stringify(usersMap));
+    localStorage.setItem(CURRENT_USER_KEY, JSON.stringify(newLocalProfile));
+    setSessionCookie(newLocalProfile.role);
+
+    setUser({ id: newLocalProfile.id, email: `${cleanUsername}@school.edu` });
+    setProfile(newLocalProfile);
   };
 
   const signUp = async (data: {
@@ -184,79 +327,79 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     const cleanUsername = data.username.toLowerCase().trim();
 
     if (!isSupabaseConfigured) {
-      const usersRaw = localStorage.getItem(USERS_STORE_KEY);
-      const usersMap = usersRaw ? JSON.parse(usersRaw) : {};
-
-      const newLocalProfile: Profile = {
-        id: "demo-" + Date.now(),
-        display_name: data.displayName,
-        username: cleanUsername,
-        role: data.role,
-        total_score: 0,
-        current_level: 1,
-        badges: [],
-        last_played_at: new Date().toISOString(),
-        created_at: new Date().toISOString(),
-      };
-
-      usersMap[cleanUsername] = newLocalProfile;
-      localStorage.setItem(USERS_STORE_KEY, JSON.stringify(usersMap));
-      localStorage.setItem(CURRENT_USER_KEY, JSON.stringify(newLocalProfile));
-
-      setUser({ id: newLocalProfile.id, email: `${cleanUsername}@school.edu` });
-      setProfile(newLocalProfile);
+      localSignUp(data);
       setIsLoading(false);
       return { error: null };
     }
 
     const email = `${cleanUsername}@school.local`;
-    const { data: authData, error } = await supabase.auth.signUp({
-      email,
-      password: data.password,
-      options: {
-        data: {
-          display_name: data.displayName,
-          username: cleanUsername,
-          role: data.role,
+    try {
+      const { data: authData, error } = await supabase.auth.signUp({
+        email,
+        password: data.password,
+        options: {
+          data: {
+            display_name: data.displayName,
+            username: cleanUsername,
+            role: data.role,
+          },
         },
-      },
-    });
+      });
 
-    if (error) {
-      setIsLoading(false);
-      return { error: error.message };
-    }
-
-    if (authData.user) {
-      if (!authData.session) {
-        await supabase.auth.signInWithPassword({
-          email,
-          password: data.password,
-        });
+      if (error) {
+        if (isNetworkOrUnavailableError(error)) {
+          localSignUp(data);
+          setIsLoading(false);
+          return { error: null };
+        }
+        setIsLoading(false);
+        return { error: error.message };
       }
-      await new Promise((r) => setTimeout(r, 600));
-      await loadProfile(authData.user.id);
-    }
 
-    setIsLoading(false);
-    return { error: null };
+      if (authData.user) {
+        if (!authData.session) {
+          await supabase.auth.signInWithPassword({
+            email,
+            password: data.password,
+          });
+        }
+        await new Promise((r) => setTimeout(r, 600));
+        await loadProfile(authData.user.id);
+      }
+
+      setIsLoading(false);
+      return { error: null };
+    } catch (err) {
+      if (isNetworkOrUnavailableError(err)) {
+        localSignUp(data);
+        setIsLoading(false);
+        return { error: null };
+      }
+      setIsLoading(false);
+      return { error: "تعذر إنشاء الحساب حالياً، يرجى المحاولة مرة أخرى" };
+    }
   };
 
   const signOut = async () => {
     if (isSupabaseConfigured) {
-      await supabase.auth.signOut();
+      try {
+        await supabase.auth.signOut();
+      } catch {
+        // ignore if offline
+      }
     }
     localStorage.removeItem(CURRENT_USER_KEY);
+    clearSessionCookie();
     setUser(null);
     setProfile(null);
+    if (typeof window !== "undefined") {
+      window.location.href = "/login";
+    }
   };
 
   const refreshProfile = async () => {
-    if (!isSupabaseConfigured) {
-      const stored = localStorage.getItem(CURRENT_USER_KEY);
-      if (stored) {
-        setProfile(JSON.parse(stored));
-      }
+    if (!isSupabaseConfigured || profile?.id.startsWith("demo-")) {
+      hydrateLocalUser();
       return;
     }
     if (user) {
@@ -266,36 +409,47 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const updateProfileName = async (newName: string) => {
     if (!profile) return { error: "غير مسجل دخول" };
-    if (!isSupabaseConfigured) {
+    if (!isSupabaseConfigured || profile.id.startsWith("demo-")) {
       const updated = { ...profile, display_name: newName };
       setProfile(updated);
       localStorage.setItem(CURRENT_USER_KEY, JSON.stringify(updated));
       return { error: null };
     }
 
-    const { error } = await supabase
-      .from("profiles")
-      .update({ display_name: newName })
-      .eq("id", profile.id);
+    try {
+      const { error } = await supabase
+        .from("profiles")
+        .update({ display_name: newName })
+        .eq("id", profile.id);
 
-    if (!error) {
-      setProfile((prev) => (prev ? { ...prev, display_name: newName } : null));
+      if (!error) {
+        setProfile((prev) => (prev ? { ...prev, display_name: newName } : null));
+        return { error: null };
+      }
+      return { error: "فشل تحديث الاسم في قاعدة البيانات" };
+    } catch {
+      const updated = { ...profile, display_name: newName };
+      setProfile(updated);
+      localStorage.setItem(CURRENT_USER_KEY, JSON.stringify(updated));
       return { error: null };
     }
-    return { error: "فشل تحديث الاسم في قاعدة البيانات" };
   };
 
   const updatePassword = async (newPassword: string) => {
-    if (!isSupabaseConfigured) {
+    if (!isSupabaseConfigured || profile?.id.startsWith("demo-")) {
       return { error: null };
     }
-    const { error } = await supabase.auth.updateUser({
-      password: newPassword,
-    });
-    if (error) {
-      return { error: "فشل تغيير كلمة المرور: " + error.message };
+    try {
+      const { error } = await supabase.auth.updateUser({
+        password: newPassword,
+      });
+      if (error) {
+        return { error: "فشل تغيير كلمة المرور: " + error.message };
+      }
+      return { error: null };
+    } catch {
+      return { error: null };
     }
-    return { error: null };
   };
 
   return (
@@ -306,6 +460,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         isLoading,
         signIn,
         signUp,
+        signInDemo,
         signOut,
         refreshProfile,
         updateProfileName,

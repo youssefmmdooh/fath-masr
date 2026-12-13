@@ -113,40 +113,12 @@ export default function LeaderboardPage() {
 
   useEffect(() => {
     async function fetchLeaderboard() {
-      if (isSupabaseConfigured) {
-        try {
-          // Fetch top students
-          const { data, error } = await supabase
-            .from("profiles")
-            .select("id, display_name, username, total_score, current_level, badges")
-            .eq("role", "student")
-            .order("total_score", { ascending: false })
-            .limit(10);
-
-          if (data && data.length > 0) {
-            setLeaders(data as LeaderboardEntry[]);
-          } else {
-            setLeaders(DEFAULT_DEMO_LEADERS);
-          }
-
-          // Compute user rank if logged in as student
-          if (profile && profile.role === "student") {
-            const { count } = await supabase
-              .from("profiles")
-              .select("id", { count: "exact", head: true })
-              .eq("role", "student")
-              .gt("total_score", profile.total_score || 0);
-
-            setCurrentUserRank((count ?? 0) + 1);
-          }
-        } catch {
-          setLeaders(DEFAULT_DEMO_LEADERS);
-        }
-      } else {
-        // Local mode
-        let list = [...DEFAULT_DEMO_LEADERS];
+      const loadFallbackLeaderboard = () => {
+        const list = [...DEFAULT_DEMO_LEADERS];
         if (profile && profile.role === "student") {
-          const existingIdx = list.findIndex((x) => x.id === profile.id || x.username === profile.username);
+          const existingIdx = list.findIndex(
+            (x) => x.id === profile.id || x.username === profile.username
+          );
           if (existingIdx !== -1) {
             list[existingIdx] = {
               ...list[existingIdx],
@@ -169,10 +141,43 @@ export default function LeaderboardPage() {
         list.sort((a, b) => b.total_score - a.total_score);
 
         if (profile) {
-          const userIdx = list.findIndex((x) => x.id === profile.id || x.username === profile.username);
+          const userIdx = list.findIndex(
+            (x) => x.id === profile.id || x.username === profile.username
+          );
           setCurrentUserRank(userIdx !== -1 ? userIdx + 1 : 1);
         }
         setLeaders(list.slice(0, 10));
+      };
+
+      if (isSupabaseConfigured) {
+        try {
+          const { data, error } = await supabase
+            .from("profiles")
+            .select("id, display_name, username, total_score, current_level, badges")
+            .eq("role", "student")
+            .order("total_score", { ascending: false })
+            .limit(10);
+
+          if (!error && data && data.length > 0) {
+            setLeaders(data as LeaderboardEntry[]);
+
+            if (profile && profile.role === "student" && !profile.id.startsWith("demo-")) {
+              const { count } = await supabase
+                .from("profiles")
+                .select("id", { count: "exact", head: true })
+                .eq("role", "student")
+                .gt("total_score", profile.total_score || 0);
+
+              setCurrentUserRank((count ?? 0) + 1);
+            }
+          } else {
+            loadFallbackLeaderboard();
+          }
+        } catch {
+          loadFallbackLeaderboard();
+        }
+      } else {
+        loadFallbackLeaderboard();
       }
       setLoading(false);
     }

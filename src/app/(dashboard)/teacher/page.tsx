@@ -40,30 +40,7 @@ export default function TeacherDashboardPage() {
 
   useEffect(() => {
     async function fetchTeacherData() {
-      if (isSupabaseConfigured) {
-        try {
-          // Fetch all students
-          const { data: studentsData } = await supabase
-            .from("profiles")
-            .select("*")
-            .eq("role", "student")
-            .order("total_score", { ascending: false });
-
-          // Fetch question analytics
-          const { data: analyticsData } = await supabase
-            .from("question_analytics")
-            .select("*")
-            .order("wrong_count", { ascending: false });
-
-          setData({
-            students: (studentsData as Profile[]) || [],
-            analytics: (analyticsData as QuestionAnalytics[]) || [],
-          });
-        } catch {
-          // fallback
-        }
-      } else {
-        // Local mode sample data
+      const loadFallbackTeacherData = () => {
         const localAnalytics = localStorage.getItem("analytics_questions");
         let parsedAnalytics: QuestionAnalytics[] = [];
         if (localAnalytics) {
@@ -75,7 +52,6 @@ export default function TeacherDashboardPage() {
         }
 
         if (parsedAnalytics.length === 0) {
-          // Mock some realistic class questions analytics
           parsedAnalytics = [
             {
               id: "1",
@@ -166,6 +142,34 @@ export default function TeacherDashboardPage() {
           students: sampleStudents,
           analytics: parsedAnalytics.sort((a, b) => b.wrong_count - a.wrong_count),
         });
+      };
+
+      if (isSupabaseConfigured) {
+        try {
+          const { data: studentsData, error: stdErr } = await supabase
+            .from("profiles")
+            .select("*")
+            .eq("role", "student")
+            .order("total_score", { ascending: false });
+
+          const { data: analyticsData, error: anaErr } = await supabase
+            .from("question_analytics")
+            .select("*")
+            .order("wrong_count", { ascending: false });
+
+          if (!stdErr && !anaErr && studentsData && studentsData.length > 0) {
+            setData({
+              students: studentsData as Profile[],
+              analytics: (analyticsData as QuestionAnalytics[]) || [],
+            });
+          } else {
+            loadFallbackTeacherData();
+          }
+        } catch {
+          loadFallbackTeacherData();
+        }
+      } else {
+        loadFallbackTeacherData();
       }
       setLoading(false);
     }

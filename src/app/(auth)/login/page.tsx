@@ -13,7 +13,7 @@ function LoginForm() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const redirectPath = searchParams.get("redirect") || "/play";
-  const { signIn } = useAuth();
+  const { signIn, signInDemo } = useAuth();
 
   const [showPassword, setShowPassword] = useState(false);
   const [serverError, setServerError] = useState<string | null>(null);
@@ -21,7 +21,6 @@ function LoginForm() {
   const {
     register,
     handleSubmit,
-    setValue,
     formState: { errors, isSubmitting },
   } = useForm<LoginFormData>({
     resolver: zodResolver(loginSchema),
@@ -41,14 +40,10 @@ function LoginForm() {
     }
   };
 
-  const setQuickDemo = (type: "student" | "teacher") => {
-    if (type === "student") {
-      setValue("identifier", "طالب_مميز");
-      setValue("password", "student123");
-    } else {
-      setValue("identifier", "المعلم_أحمد");
-      setValue("password", "teacher123");
-    }
+  const setQuickDemo = async (type: "student" | "teacher") => {
+    setServerError(null);
+    await signInDemo(type);
+    window.location.href = type === "teacher" ? "/teacher" : "/play";
   };
 
   return (

@@ -36,21 +36,7 @@ export default function PlayMapPage() {
         return;
       }
 
-      if (isSupabaseConfigured) {
-        const { data } = await supabase
-          .from("student_progress")
-          .select("*")
-          .eq("user_id", profile.id);
-
-        if (data) {
-          const map: Record<string, StudentProgress> = {};
-          data.forEach((p) => {
-            map[p.level_id] = p as StudentProgress;
-          });
-          setProgressMap(map);
-        }
-      } else {
-        // Local storage progress fallback
+      const loadLocal = () => {
         const saved = localStorage.getItem(`progress_${profile.id}`);
         if (saved) {
           try {
@@ -59,6 +45,29 @@ export default function PlayMapPage() {
             // ignore
           }
         }
+      };
+
+      if (isSupabaseConfigured && !profile.id.startsWith("demo-")) {
+        try {
+          const { data, error } = await supabase
+            .from("student_progress")
+            .select("*")
+            .eq("user_id", profile.id);
+
+          if (data && !error) {
+            const map: Record<string, StudentProgress> = {};
+            data.forEach((p) => {
+              map[p.level_id] = p as StudentProgress;
+            });
+            setProgressMap(map);
+          } else {
+            loadLocal();
+          }
+        } catch {
+          loadLocal();
+        }
+      } else {
+        loadLocal();
       }
       setLoading(false);
     }

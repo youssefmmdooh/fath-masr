@@ -6,7 +6,7 @@ import Link from "next/link";
 import confetti from "canvas-confetti";
 import { LESSON_LEVELS, type Question } from "@/data/lesson-data";
 import { sound } from "@/lib/sound";
-import { useAuth } from "@/context/auth-context";
+import { useAuth, CURRENT_USER_KEY, USERS_STORE_KEY } from "@/context/auth-context";
 import { createClient } from "@/lib/supabase/client";
 import {
   Heart,
@@ -195,37 +195,7 @@ export function LevelGameClient({ levelId }: { levelId: string }) {
     const updatedBadges = Array.from(new Set([...(profile.badges || []), level.badgeName]));
     const newTotalScore = (profile.total_score || 0) + finalLevelScore;
 
-    if (isSupabaseConfigured) {
-      try {
-        await supabase.from("student_progress").upsert(
-          {
-            user_id: profile.id,
-            level_id: level.id,
-            score: finalLevelScore,
-            stars: starsEarned,
-            completed: true,
-            time_seconds: elapsedSeconds,
-            updated_at: new Date().toISOString(),
-          },
-          { onConflict: "user_id,level_id" }
-        );
-
-        await supabase
-          .from("profiles")
-          .update({
-            total_score: newTotalScore,
-            current_level: nextLevelNumber,
-            badges: updatedBadges,
-            last_played_at: new Date().toISOString(),
-          })
-          .eq("id", profile.id);
-
-        await refreshProfile();
-      } catch (err) {
-        console.error("Failed to save progress to Supabase:", err);
-      }
-    } else {
-      // Fallback local storage
+    const saveLocally = () => {
       const existing = localStorage.getItem(`progress_${profile.id}`);
       const map = existing ? JSON.parse(existing) : {};
       map[level.id] = {
@@ -245,8 +215,55 @@ export function LevelGameClient({ levelId }: { levelId: string }) {
         total_score: newTotalScore,
         current_level: nextLevelNumber,
         badges: updatedBadges,
+        last_played_at: new Date().toISOString(),
       };
-      localStorage.setItem("egypt_conquest_demo_user", JSON.stringify(localProfile));
+      localStorage.setItem(CURRENT_USER_KEY, JSON.stringify(localProfile));
+      try {
+        const usersRaw = localStorage.getItem(USERS_STORE_KEY);
+        const usersMap = usersRaw ? JSON.parse(usersRaw) : {};
+        usersMap[profile.username] = localProfile;
+        localStorage.setItem(USERS_STORE_KEY, JSON.stringify(usersMap));
+      } catch {
+        // ignore
+      }
+    };
+
+    if (isSupabaseConfigured && !profile.id.startsWith("demo-")) {
+      try {
+        const { error: progErr } = await supabase.from("student_progress").upsert(
+          {
+            user_id: profile.id,
+            level_id: level.id,
+            score: finalLevelScore,
+            stars: starsEarned,
+            completed: true,
+            time_seconds: elapsedSeconds,
+            updated_at: new Date().toISOString(),
+          },
+          { onConflict: "user_id,level_id" }
+        );
+
+        const { error: profErr } = await supabase
+          .from("profiles")
+          .update({
+            total_score: newTotalScore,
+            current_level: nextLevelNumber,
+            badges: updatedBadges,
+            last_played_at: new Date().toISOString(),
+          })
+          .eq("id", profile.id);
+
+        if (progErr || profErr) {
+          saveLocally();
+        }
+        await refreshProfile();
+      } catch (err) {
+        console.error("Failed to save progress to Supabase:", err);
+        saveLocally();
+        await refreshProfile();
+      }
+    } else {
+      saveLocally();
       await refreshProfile();
     }
   };
@@ -257,18 +274,7 @@ export function LevelGameClient({ levelId }: { levelId: string }) {
     title: string,
     isWrong: boolean
   ) => {
-    if (isSupabaseConfigured) {
-      try {
-        await supabase.rpc("record_question_attempt", {
-          p_question_id: qId,
-          p_level_id: lvlId,
-          p_question_title: title,
-          p_is_wrong: isWrong,
-        });
-      } catch {
-        // fallback
-      }
-    } else {
+    const saveLocalAnalytics = () => {
       const key = "analytics_questions";
       const stored = localStorage.getItem(key);
       const list = stored ? JSON.parse(stored) : {};
@@ -284,6 +290,22 @@ export function LevelGameClient({ levelId }: { levelId: string }) {
       list[qId].total_attempts += 1;
       if (isWrong) list[qId].wrong_count += 1;
       localStorage.setItem(key, JSON.stringify(list));
+    };
+
+    if (isSupabaseConfigured && !profile?.id.startsWith("demo-")) {
+      try {
+        const { error } = await supabase.rpc("record_question_attempt", {
+          p_question_id: qId,
+          p_level_id: lvlId,
+          p_question_title: title,
+          p_is_wrong: isWrong,
+        });
+        if (error) saveLocalAnalytics();
+      } catch {
+        saveLocalAnalytics();
+      }
+    } else {
+      saveLocalAnalytics();
     }
   };
 
